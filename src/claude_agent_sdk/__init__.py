@@ -26,7 +26,7 @@ else:
     from typing_extensions import is_typeddict
 
 import jsonschema
-from mcp.types import CallToolResult, Tool
+from mcp.types import CallToolResult
 from mcp.types import ToolAnnotations as _McpToolAnnotations
 
 from ._errors import (
@@ -38,7 +38,7 @@ from ._errors import (
     ProcessError,
     ResultError,
 )
-from ._internal._mcp_compat import build_tool_server
+from ._internal._mcp_compat import build_tool_server, build_wire_tool
 from ._internal.session_import import import_session_to_store
 from ._internal.session_mutations import (
     ForkSessionResult,
@@ -247,6 +247,7 @@ class SdkMcpTool(Generic[T]):
     input_schema: type[T] | dict[str, Any]
     handler: Callable[[T], Awaitable[dict[str, Any]]]
     annotations: _McpToolAnnotations | None = None
+    strict: bool | None = None
 
 
 def tool(
@@ -254,6 +255,7 @@ def tool(
     description: str,
     input_schema: type | dict[str, Any],
     annotations: _McpToolAnnotations | None = None,
+    strict: bool | None = None,
 ) -> Callable[[Callable[[Any], Awaitable[dict[str, Any]]]], SdkMcpTool[Any]]:
     """Decorator for defining MCP tools with type safety.
 
@@ -278,6 +280,14 @@ def tool(
             ``ToolAnnotations(maxResultSizeChars=N)`` additionally raises the
             size up to which Claude Code keeps this tool's result inline
             instead of persisting it to a file and showing a preview.
+        strict: Opt this tool into `strict tool use
+            <https://platform.claude.com/docs/en/agents-and-tools/tool-use/strict-tool-use>`_.
+            When ``True``, Claude Code sends the tool to the API as a strict
+            tool, so the model's arguments are constrained by ``input_schema``
+            instead of merely guided by it. This is worth setting for tools
+            whose arguments the model tends to malform (array parameters in
+            particular). Leave it unset to keep the default behavior; a schema
+            that strict tool use cannot express is reported by the CLI.
 
     Returns:
         A decorator function that wraps the tool implementation and returns
@@ -312,6 +322,11 @@ def tool(
         ... async def get_schema(args):
         ...     return {"content": [{"type": "text", "text": load_schema()}]}
 
+        Tool whose array argument the model must not malform:
+        >>> @tool("search", "Search", {"terms": list[str]}, strict=True)
+        ... async def search(args):
+        ...     return {"content": [{"type": "text", "text": run(args["terms"])}]}
+
     Notes:
         - The tool function must be async (defined with async def)
         - The function receives a single dict argument with the input parameters
@@ -331,6 +346,7 @@ def tool(
             input_schema=input_schema,
             handler=handler,
             annotations=annotations,
+            strict=strict,
         )
 
     return decorator
@@ -580,14 +596,15 @@ def create_sdk_mcp_server(
     tools_by_name = {tool_def.name: tool_def for tool_def in tools}
     schemas = {tool_def.name: _build_input_schema(tool_def) for tool_def in tools}
     wire_tools = [
-        Tool.model_validate(
+        build_wire_tool(
             {
                 "name": tool_def.name,
                 "description": tool_def.description,
                 "inputSchema": schemas[tool_def.name],
                 "annotations": tool_def.annotations,
                 "_meta": _build_meta(tool_def),
-            }
+            },
+            tool_def.strict,
         )
         for tool_def in tools
     ]
